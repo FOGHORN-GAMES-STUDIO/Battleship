@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.0.2)"
         required: true
-        default: "v1.0.0"
+        default: "v1.0.2"
 
 permissions:
   contents: write
@@ -29,12 +29,12 @@ jobs:
             preset: "Windows Desktop"
             artifact: windows
             export_file: build/windows/Battleship.exe
-            release_zip: Battleship-windows-x86_64.zip
+            release_file: Battleship-Setup-windows-x86_64.exe
           - os: macos-latest
             preset: "macOS"
             artifact: macos
             export_file: build/macos/Battleship.zip
-            release_zip: Battleship-macos-universal.zip
+            release_file: Battleship-macos-universal.dmg
 
     steps:
       - name: Checkout
@@ -48,7 +48,7 @@ jobs:
 
       - name: Prepare build dirs
         shell: bash
-        run: mkdir -p build/windows build/macos
+        run: mkdir -p build/windows build/macos build/installer
 
       - name: Import project
         shell: bash
@@ -60,28 +60,45 @@ jobs:
         shell: bash
         run: godot --headless --path . --export-release "${{ matrix.preset }}" "${{ matrix.export_file }}"
 
-      - name: Package Windows zip
-        if: matrix.artifact == 'windows'
+      - name: Resolve version
+        id: ver
         shell: bash
         run: |
-          cd build/windows
-          7z a -tzip "../../${{ matrix.release_zip }}" .
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Package macOS zip
+      - name: Build Windows installer (Inno Setup)
+        if: matrix.artifact == 'windows'
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          New-Item -ItemType Directory -Force -Path build/installer | Out-Null
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "packaging/windows/battleship.iss"
+          Copy-Item "build/installer/Battleship-Setup-windows-x86_64.exe" "${{ matrix.release_file }}"
+          Get-Item "${{ matrix.release_file }}" | Format-List Name,Length
+
+      - name: Build macOS DMG
         if: matrix.artifact == 'macos'
         shell: bash
         run: |
-          if [ -f build/macos/Battleship.zip ]; then
-            cp build/macos/Battleship.zip "${{ matrix.release_zip }}"
-          else
-            (cd build/macos && zip -r "../../${{ matrix.release_zip }}" .)
-          fi
+          chmod +x packaging/macos/make_dmg.sh
+          packaging/macos/make_dmg.sh
+          cp build/installer/Battleship-macos-universal.dmg "${{ matrix.release_file }}"
+          ls -lah "${{ matrix.release_file }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Battleship-${{ matrix.artifact }}
-          path: ${{ matrix.release_zip }}
+          path: ${{ matrix.release_file }}
           if-no-files-found: error
 
   release:
@@ -98,8 +115,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p upload
-          find dist -type f -name "*.zip" -exec cp {} upload/ \;
+          find dist -type f \( -name "*.exe" -o -name "*.dmg" \) -exec cp {} upload/ \;
           ls -lah upload
+          test "$(ls -A upload)" || (echo "No installer artifacts" >&2; exit 1)
 
       - name: Resolve tag
         id: tag
@@ -125,10 +143,11 @@ jobs:
             Classic Russian Sea Battle vs AI (Godot 4.7 · Vulkan / Forward+).
 
             ### Downloads
-            - **Windows**: `Battleship-windows-x86_64.zip` — unpack and run `Battleship.exe`
-            - **macOS**: `Battleship-macos-universal.zip` — unpack and open `Battleship.app` (unsigned; right-click → Open on first launch)
+            - **Windows**: `Battleship-Setup-windows-x86_64.exe` — run the installer
+            - **macOS**: `Battleship-macos-universal.dmg` — open the disk image and drag **Battleship** into **Applications** (unsigned; right-click → Open on first launch)
 
             ### Features
             - Easy / Medium / Hard AI
             - Animated shells, impacts, ship bob & sink
             - SFX + graphics / audio settings
+            - Foghorn splash / menu branding
