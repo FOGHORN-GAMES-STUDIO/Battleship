@@ -1,16 +1,15 @@
 extends Object
 
 static func texture() -> Texture2D:
-	# Prefer adapted (transparent) logo for overlays / splash
+	# Prefer adapted (transparent) logo for overlays / splash.
+	# Must use ResourceLoader / load() so it works inside exported .pck builds.
 	for path in [
 		"res://assets/ui/foghorn_logo_adapted.png",
 		"res://assets/ui/foghorn_logo.png",
 	]:
-		var abs_path := ProjectSettings.globalize_path(path)
-		if not FileAccess.file_exists(abs_path):
-			continue
-		var img := Image.load_from_file(abs_path)
-		if img != null and not img.is_empty():
-			return ImageTexture.create_from_image(img)
+		if ResourceLoader.exists(path):
+			var tex = load(path)
+			if tex is Texture2D:
+				return tex
 	push_warning("Foghorn logo failed to load")
 	return null
