@@ -22,6 +22,8 @@ var _markers_root: Node3D
 var _hover: MeshInstance3D
 var _hover_pos := Vector2i(-1, -1)
 var _label: Label3D
+var _ship_nodes: Array[Node3D] = []
+var _bob_t := 0.0
 
 func setup(p_model, p_show_ships: bool, p_title: String) -> void:
 	model = p_model
@@ -35,6 +37,7 @@ func _build() -> void:
 		child.queue_free()
 	_cells.clear()
 	_markers.clear()
+	_ship_nodes.clear()
 
 	_label = Label3D.new()
 	_label.text = title
@@ -114,11 +117,32 @@ func _build() -> void:
 	_hover.visible = false
 	add_child(_hover)
 
+func _process(delta: float) -> void:
+	_bob_t += delta
+	for i in _ship_nodes.size():
+		var ship := _ship_nodes[i]
+		if not is_instance_valid(ship):
+			continue
+		if bool(ship.get_meta("sunk", false)):
+			continue
+		var base_y := float(ship.get_meta("base_y", ship.position.y))
+		ship.position.y = base_y + sin(_bob_t * 1.6 + i * 0.7) * 0.035
+		ship.rotation_degrees.z = sin(_bob_t * 1.2 + i) * 1.8
+		ship.rotation_degrees.x = cos(_bob_t * 1.05 + i * 0.5) * 1.2
+
 func board_width() -> float:
 	return C.GRID_SIZE * STEP - CELL_GAP
 
 func _cell_world(pos: Vector2i) -> Vector3:
 	return Vector3(pos.x * STEP, 0.05, pos.y * STEP)
+
+func punch_cell(pos: Vector2i) -> void:
+	if not _cells.has(pos):
+		return
+	var cell: MeshInstance3D = _cells[pos]
+	var tw := create_tween()
+	tw.tween_property(cell, "scale", Vector3(1.18, 1.35, 1.18), 0.08).set_trans(Tween.TRANS_BACK)
+	tw.tween_property(cell, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_SINE)
 
 func refresh() -> void:
 	if model == null:
@@ -176,8 +200,14 @@ func _sync_marker(pos: Vector2i, value: int) -> void:
 	var marker := _make_marker(value)
 	marker.position = _cell_world(pos) + Vector3(0, 0.35, 0)
 	marker.set_meta("kind", value)
+	marker.scale = Vector3(0.05, 0.05, 0.05)
 	_markers_root.add_child(marker)
 	_markers[pos] = marker
+	var tw := create_tween()
+	tw.tween_property(marker, "scale", Vector3.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if value == C.CELL_HIT or value == C.CELL_SUNK:
+		tw.parallel().tween_property(marker, "position:y", marker.position.y + 0.15, 0.12)
+		tw.tween_property(marker, "position:y", _cell_world(pos).y + 0.35, 0.16)
 
 func _make_marker(value: int) -> Node3D:
 	var root := Node3D.new()
@@ -217,16 +247,28 @@ func _make_marker(value: int) -> Node3D:
 	return root
 
 func _rebuild_ships() -> void:
-	for child in _ships_root.get_children():
-		child.queue_free()
 	if not show_ships or model == null:
+		for child in _ships_root.get_children():
+			child.queue_free()
+		_ship_nodes.clear()
 		return
+	var fingerprint := ""
 	for ship in model.ships:
 		var cells: Array = ship["cells"]
 		if cells.is_empty():
 			continue
-		var sunk: bool = ship["sunk"]
-		_spawn_ship_mesh(cells, sunk)
+		fingerprint += "%s:%s;" % [str(cells), str(ship["sunk"])]
+	if fingerprint == str(get_meta("ships_fp", "")) and not _ship_nodes.is_empty():
+		return
+	set_meta("ships_fp", fingerprint)
+	for child in _ships_root.get_children():
+		child.queue_free()
+	_ship_nodes.clear()
+	for ship in model.ships:
+		var cells: Array = ship["cells"]
+		if cells.is_empty():
+			continue
+		_spawn_ship_mesh(cells, bool(ship["sunk"]))
 
 func _spawn_ship_mesh(cells: Array, sunk: bool) -> void:
 	var min_p: Vector2i = cells[0]
@@ -238,9 +280,19 @@ func _spawn_ship_mesh(cells: Array, sunk: bool) -> void:
 	var length := cells.size()
 	var ship: Node3D = ShipMeshSc.create(length, horizontal, sunk, STEP, CELL_SIZE)
 	var center := (Vector3(min_p.x, 0, min_p.y) + Vector3(max_p.x, 0, max_p.y)) * 0.5
-	# Sit ships clearly on top of the cell deck
-	ship.position = Vector3(center.x * STEP, 0.42, center.z * STEP)
+	var y := 0.42
+	ship.position = Vector3(center.x * STEP, y, center.z * STEP)
+	ship.set_meta("base_y", y if not sunk else -0.9)
+	ship.set_meta("sunk", sunk)
+	ship.scale = Vector3(0.01, 0.01, 0.01)
 	_ships_root.add_child(ship)
+	_ship_nodes.append(ship)
+	var tw := create_tween()
+	tw.tween_property(ship, "scale", Vector3.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if sunk:
+		ship.rotation_degrees.z = 0.0
+		tw.parallel().tween_property(ship, "position:y", -0.9, 0.85).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+		tw.parallel().tween_property(ship, "rotation_degrees:z", 28.0 if horizontal else -22.0, 0.85)
 
 func set_hover(pos: Vector2i) -> void:
 	_hover_pos = pos

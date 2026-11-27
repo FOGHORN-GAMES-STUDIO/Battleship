@@ -9,6 +9,7 @@ const MenuSc = preload("res://scripts/menu.gd")
 const SplashSc = preload("res://scripts/splash.gd")
 const SettingsSc = preload("res://scripts/settings_menu.gd")
 const GraphicsSettingsSc = preload("res://scripts/graphics_settings.gd")
+const SfxSc = preload("res://scripts/sfx.gd")
 const OceanShader = preload("res://shaders/ocean.gdshader")
 
 enum Phase { SPLASH, MENU, PLACE, BATTLE, OVER }
@@ -17,6 +18,7 @@ var player_board = BoardModelSc.new()
 var enemy_board = BoardModelSc.new()
 var ai = AIPlayerSc.new()
 var graphics = GraphicsSettingsSc.new()
+var sfx
 
 var phase: Phase = Phase.SPLASH
 var placing_horizontal := true
@@ -52,6 +54,8 @@ var btn_settings: Button
 
 func _ready() -> void:
 	add_child(graphics)
+	sfx = SfxSc.new()
+	add_child(sfx)
 	graphics.load_settings()
 	_build_world()
 	_build_ui()
@@ -60,7 +64,9 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	var t := Time.get_ticks_msec() * 0.001
-	var sway := Vector3(sin(t * 0.2) * 0.35, cos(t * 0.15) * 0.15, cos(t * 0.17) * 0.3)
+	var sway := Vector3.ZERO
+	if graphics.camera_sway:
+		sway = Vector3(sin(t * 0.2) * 0.35, cos(t * 0.15) * 0.15, cos(t * 0.17) * 0.3)
 	var shake := Vector3.ZERO
 	if cam_shake > 0.0:
 		shake = Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * cam_shake
@@ -186,6 +192,7 @@ func _build_world() -> void:
 
 	fx = FxSc.new()
 	add_child(fx)
+	fx.setup(sfx)
 
 	player_view = Board3DSc.new()
 	player_view.position = Vector3(0, 0.2, 0)
@@ -207,6 +214,7 @@ func _build_ui() -> void:
 	layer.add_child(ui_root)
 
 	menu_layer = MenuSc.new()
+	menu_layer.setup_audio(sfx)
 	menu_layer.play_pressed.connect(_on_menu_play)
 	menu_layer.settings_pressed.connect(_on_menu_settings)
 	menu_layer.quit_pressed.connect(_on_menu_quit)
@@ -321,6 +329,8 @@ func _show_menu() -> void:
 	settings_layer.visible = false
 	menu_layer.visible = true
 	hud_root.visible = false
+	if menu_layer.has_method("set_difficulty_label"):
+		menu_layer.set_difficulty_label(graphics.difficulty_name())
 	player_view.set_hover(Vector2i(-1, -1))
 	enemy_view.set_hover(Vector2i(-1, -1))
 
@@ -331,7 +341,10 @@ func _on_menu_play() -> void:
 	_start_placement()
 
 func _on_menu_settings() -> void:
+	if settings_layer.has_method("refresh"):
+		settings_layer.refresh()
 	settings_layer.visible = true
+	settings_layer.move_to_front()
 	if phase == Phase.MENU:
 		menu_layer.visible = false
 
@@ -339,10 +352,14 @@ func _on_settings_closed() -> void:
 	settings_layer.visible = false
 	if phase == Phase.MENU:
 		menu_layer.visible = true
+		menu_layer.move_to_front()
 
 func _on_graphics_changed() -> void:
+	ai.set_difficulty(graphics.difficulty)
 	if fps_label:
 		fps_label.visible = graphics.show_fps
+	if menu_layer and menu_layer.has_method("set_difficulty_label"):
+		menu_layer.set_difficulty_label(graphics.difficulty_name())
 
 func _on_menu_quit() -> void:
 	get_tree().quit()
@@ -353,6 +370,7 @@ func _start_placement() -> void:
 	placing_horizontal = true
 	player_board.clear()
 	enemy_board.clear()
+	ai.set_difficulty(graphics.difficulty)
 	ai.reset()
 	player_view.show_ships = true
 	enemy_view.show_ships = false
@@ -446,6 +464,8 @@ func _handle_click(screen_pos: Vector2) -> void:
 			place_index += 1
 			player_view.refresh()
 			_update_place_hint()
+			if sfx:
+				sfx.play("place", 0.05, -2.0)
 	elif phase == Phase.BATTLE and player_turn:
 		var cell: Vector2i = enemy_view.world_to_cell(world)
 		if cell.x >= 0:
@@ -458,6 +478,8 @@ func _on_random() -> void:
 	place_index = ConstantsSc.FLEET.size()
 	player_view.refresh()
 	_update_place_hint()
+	if sfx:
+		sfx.play("place", 0.04, -1.0)
 
 func _on_reset_ships() -> void:
 	if phase != Phase.PLACE:
@@ -466,11 +488,14 @@ func _on_reset_ships() -> void:
 	place_index = 0
 	player_view.refresh()
 	_update_place_hint()
+	if sfx:
+		sfx.play("ui_click", 0.04, -4.0)
 
 func _on_ready() -> void:
 	if phase != Phase.PLACE or place_index < ConstantsSc.FLEET.size():
 		return
 	enemy_board.auto_place_fleet()
+	ai.set_difficulty(graphics.difficulty)
 	ai.reset()
 	phase = Phase.BATTLE
 	player_turn = true
@@ -481,10 +506,13 @@ func _on_ready() -> void:
 	btn_reset.visible = false
 	btn_ready.visible = false
 	btn_again.visible = false
-	_set_status("Your shot")
-	hint_label.text = "White peg = miss • Orange X / HIT = hit • Red SUNK = destroyed"
+	_set_status("Your shot · %s" % graphics.difficulty_name())
+	hint_label.text = "Watch the shell • peg = miss • X = hit/sunk"
 	player_view.refresh()
 	enemy_view.refresh()
+	if sfx:
+		sfx.play("ui_click", 0.02, 0.0)
+	_camera_punch(0.15)
 
 func _on_again() -> void:
 	_start_placement()
@@ -493,23 +521,24 @@ func _player_fire(pos: Vector2i) -> void:
 	var result = enemy_board.fire(pos)
 	if result == "invalid":
 		return
-	enemy_view.refresh()
-	_play_fx(enemy_view, pos, result)
+	player_turn = false
+	await _animated_shot(enemy_view, pos, result)
 	match result:
 		"miss":
 			_set_status("Miss")
 			hint_label.text = "Miss. Enemy is firing..."
-			player_turn = false
-			await get_tree().create_timer(0.45).timeout
-			_ai_turn()
+			await get_tree().create_timer(0.25).timeout
+			await _ai_turn()
 		"hit":
 			_set_status("Hit!")
 			hint_label.text = "Hit! Fire again."
+			player_turn = true
 			_check_player_win()
 		"sunk":
 			_set_status("Ship sunk!")
 			hint_label.text = "Enemy ship destroyed. Fire again."
 			cam_shake = 0.45
+			player_turn = true
 			_check_player_win()
 
 func _ai_turn() -> void:
@@ -520,9 +549,7 @@ func _ai_turn() -> void:
 		var shot = ai.choose_shot(player_board)
 		var result = player_board.fire(shot)
 		ai.notify_result(shot, result, player_board)
-		player_view.refresh()
-		_play_fx(player_view, shot, result)
-		await get_tree().create_timer(0.4).timeout
+		await _animated_shot(player_view, shot, result)
 		match result:
 			"miss":
 				_set_status("Your shot")
@@ -547,9 +574,19 @@ func _ai_turn() -> void:
 				keep_firing = false
 				player_turn = true
 
-func _play_fx(board_view, pos: Vector2i, result: String) -> void:
+func _animated_shot(board_view, pos: Vector2i, result: String) -> void:
 	var local: Vector3 = board_view._cell_world(pos)
-	var world: Vector3 = board_view.to_global(local + Vector3(0, 0.4, 0))
+	var to: Vector3 = board_view.to_global(local + Vector3(0, 0.4, 0))
+	var from: Vector3 = camera.global_position + camera.global_transform.basis.z * -2.0 + Vector3(0, -1.5, 0)
+	if board_view == player_view:
+		from = enemy_view.global_position + Vector3(5, 4, 5)
+	await fx.fire_shell(from, to, result)
+	board_view.refresh()
+	board_view.punch_cell(pos)
+	_play_fx_impact(to, result)
+	_camera_punch(0.22 if result != "miss" else 0.1)
+
+func _play_fx_impact(world: Vector3, result: String) -> void:
 	match result:
 		"hit":
 			fx.play_hit(world)
@@ -557,6 +594,13 @@ func _play_fx(board_view, pos: Vector2i, result: String) -> void:
 			fx.play_sunk(world)
 		"miss":
 			fx.play_miss(world)
+
+func _camera_punch(amount: float) -> void:
+	cam_shake = maxf(cam_shake, amount)
+	var tw := create_tween()
+	var start_fov := camera.fov
+	tw.tween_property(camera, "fov", start_fov - 2.5, 0.08)
+	tw.tween_property(camera, "fov", start_fov, 0.18)
 
 func _check_player_win() -> void:
 	if enemy_board.all_sunk():
@@ -570,9 +614,14 @@ func _finish(who: String) -> void:
 	btn_again.visible = true
 	btn_menu.visible = true
 	cam_shake = 0.7
+	_camera_punch(0.35)
 	if who == "player":
 		_set_status("Victory!")
 		hint_label.text = "You destroyed the enemy fleet."
+		if sfx:
+			sfx.play("victory", 0.0, 0.0)
 	else:
 		_set_status("Defeat")
 		hint_label.text = "Your fleet is gone. Try again."
+		if sfx:
+			sfx.play("defeat", 0.0, 0.0)
